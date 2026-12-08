@@ -19,23 +19,44 @@
 // yang sama menghasilkan byte yang identik.
 
 import { createHash } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   buildLedger,
   loadSnapshot,
   reconcile,
   type Ledger,
+  type Snapshot,
 } from "./lib/cohort.ts";
 import {
   buildModelInputs,
   fitModel,
+  median,
+  type ModelInputs,
   type ModelResult,
 } from "./lib/model.ts";
 import {
   simulateFarm,
   type FarmResult,
 } from "./lib/farm.ts";
+import {
+  buildBoard,
+  buildDashboardData,
+  sha256Hex,
+  type BoardBuild,
+  type DashboardData,
+} from "./lib/board.ts";
+import { buildEvidence } from "./lib/evidence.ts";
+import { buildDossier } from "./vendor/makefun-board.ts";
 
 interface Args {
   input: string;
@@ -161,7 +182,206 @@ function main(): void {
   writeFileSync(join(args.output, "farm.json"), stableJson(farm), "utf8");
   console.log(`wrote ${join(args.output, "farm.json")}`);
 
-  // Langkah 4 — Glass-Box UI + dossier (menyusul).
+  // Langkah 4 — Glass-Box UI + dossier evidence-first.
+  runStep4(args, snapshot, ledger, result, farm, inputs);
+}
+
+/**
+ * Langkah 4 — bangun board.json + dashboard + dossier.json.
+ * Urutan penting: board.json ditulis dulu, lalu dashboard/ (dengan
+ * data.js + 00-evidence.md), lalu screenshots/ disalin, baru
+ * buildDossier membaca output dir dan menulis dossier.json.
+ * Tidak ada jam/timestamp di output — dua run byte-identik.
+ */
+function runStep4(
+  args: Args,
+  snapshot: Snapshot,
+  ledger: Ledger,
+  result: ModelResult,
+  farm: FarmResult,
+  inputs: ModelInputs,
+): void {
+  const t0 = Date.now();
+  const built = buildBoard(snapshot, ledger, result, farm);
+  // Median chg7dW yang SAMA dengan yang dipakai fitModel untuk prediksi
+  // (median atas hazardRows non-null) — dipakai untuk imputasi 2 baris
+  // null di data.js, supaya mirror hazard di browser cocok dengan server.
+  const medianChg7dW = median(
+    inputs.hazardRows.filter((r) => r.chg7dW !== null).map((r) => r.chg7dW as number),
+  );
+  const data = buildDashboardData(snapshot, ledger, result, farm, built, inputs.preToken, medianChg7dW);
+  const snapshotBytes = statSync(args.input).size;
+  const evidence = buildEvidence(snapshot, ledger, result, farm, built, data, snapshotBytes);
+
+  writeFileSync(join(args.output, "board.json"), stableJson(built.board), "utf8");
+  console.log(`wrote ${join(args.output, "board.json")}`);
+
+  // dashboard/ — disalin dari repo (relatif terhadap lokasi main.ts),
+  // data.js + 00-evidence.md ditulis dari angka terhitung.
+  const repoRoot = dirname(fileURLToPath(import.meta.url));
+  const dashOut = join(args.output, "dashboard");
+  mkdirSync(dashOut, { recursive: true });
+  for (const name of ["index.html", "app.css", "app.js"]) {
+    copyFileSync(join(repoRoot, "dashboard", name), join(dashOut, name));
+  }
+  // data.js pretty-print (indent 1): satu baris per nilai, supaya
+  // buildDossier yang memotong pada baris utuh terakhir tetap membaca
+  // kepala data.js (meta, KPI, model, slug, baris board teratas) sebelum
+  // cap 65.536 byte — JSON satu baris 407 KB tidak terbaca sama sekali.
+  writeFileSync(join(dashOut, "data.js"), `window.RADAR = ${JSON.stringify(data, null, 1)};\n`, "utf8");
+  writeFileSync(join(dashOut, "00-evidence.md"), evidence, "utf8");
+  console.log(`wrote ${dashOut} (index.html, app.css, app.js, data.js, 00-evidence.md)`);
+
+  // screenshots/ — disalin dari repo bila sudah ada (run pertama:
+  // kosong; ambil screenshot, lalu jalankan ulang).
+  const shotsOut = join(args.output, "screenshots");
+  mkdirSync(shotsOut, { recursive: true });
+  const shotsRepo = join(repoRoot, "screenshots");
+  let shotNames: Array<string> = [];
+  if (existsSync(shotsRepo)) {
+    shotNames = readdirSync(shotsRepo)
+      .filter((n) => /\.(png|jpe?g)$/i.test(n))
+      .sort();
+    for (const n of shotNames) copyFileSync(join(shotsRepo, n), join(shotsOut, n));
+  }
+  console.log(
+    `screenshots: ${shotNames.length} disalin (${shotNames.join(", ") || "belum ada — ambil screenshot lalu jalankan ulang"})`,
+  );
+
+  // dossier.json — vendor buildDossier membaca dashboard/ + screenshots/.
+  // buildDossier WAJIB minimal 1 screenshot (cover). Bila belum ada,
+  // dossier ditunda: ambil screenshot dari output/dashboard, simpan ke
+  // repo screenshots/, lalu jalankan ulang — run ke-2 membangun dossier.
+  let dossierBytes: Uint8Array | null = null;
+  if (shotNames.length === 0) {
+    console.log("dossier.json DITUNDA: belum ada screenshot (buildDossier butuh minimal 1 cover).");
+    console.log("  Ambil screenshot dari output/dashboard, simpan ke repo screenshots/, jalankan ulang.");
+  } else {
+    dossierBytes = buildDossier(args.output, {
+      text_max_bytes: 65536,
+      screenshots: { max: 4, max_bytes: 524288 },
+      dashboard: { max_files: 400, max_bytes: 4194304 },
+    });
+    writeFileSync(join(args.output, "dossier.json"), dossierBytes);
+    console.log(`wrote ${join(args.output, "dossier.json")} (${dossierBytes.length} byte)`);
+  }
+  console.log(`waktu Langkah 4: ${Date.now() - t0} ms`);
+
+  verifyStep4(args, built, data, dossierBytes);
+}
+
+/** Cari teks dossier di dalam dossier.json (bentuk vendor: objek JSON). */
+function findDossierText(value: unknown): string | null {
+  if (typeof value === "string" && value.includes("WATCHLIST COVERED")) return value;
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const found = findDossierText(item);
+      if (found !== null) return found;
+    }
+  } else if (value !== null && typeof value === "object") {
+    for (const v of Object.values(value as Record<string, unknown>)) {
+      const found = findDossierText(v);
+      if (found !== null) return found;
+    }
+  }
+  return null;
+}
+
+/** Gerbang verifikasi Langkah 4 — throw bila ada yang gagal.
+ *  Bila dossierBytes null (belum ada screenshot), bagian dossier dilewati
+ *  dan dicatat sebagai DITUNDA, bukan PASS. */
+function verifyStep4(
+  args: Args,
+  built: BoardBuild,
+  data: DashboardData,
+  dossierBytes: Uint8Array | null,
+): void {
+  const failures: Array<string> = [];
+  const check = (cond: boolean, label: string): void => {
+    console.log(`  [${cond ? "OK " : "FAIL"}] ${label}`);
+    if (!cond) failures.push(label);
+  };
+  console.log("token-radar-01 round 5 — Langkah 4: verifikasi");
+
+  // 1. board.json — round-trip dari disk.
+  const boardPath = join(args.output, "board.json");
+  const boardBytes = readFileSync(boardPath);
+  const boardOnDisk = JSON.parse(boardBytes.toString("utf8")) as { rows: Array<{ slug: string; implied_value_usd: number }> };
+  check(boardOnDisk.rows.length === 198, `board.json 198 baris (dapat ${boardOnDisk.rows.length})`);
+  check(
+    sha256Hex(boardBytes.toString("utf8")) === built.boardSha256,
+    `checksum board.json di disk = ${built.boardChecksum8}`,
+  );
+  check(built.recomputed === 198, `recompute 198/198 dari condMcap x pLife`);
+  check(
+    data.board.every((row, i) => row[0] === boardOnDisk.rows[i]!.slug && row[3] === boardOnDisk.rows[i]!.implied_value_usd),
+    `data.js board 198/198 cocok dengan board.json (slug + implied value)`,
+  );
+
+  // 2. dossier.json — ukuran + posisi byte bukti kunci dalam teks yang dibaca juri.
+  //    Bila belum ada screenshot, dossier DITUNDA (bukan PASS).
+  if (dossierBytes === null) {
+    console.log("  [SKIP] dossier.json DITUNDA — belum ada screenshot (bukan PASS)");
+  } else {
+    const dossierSize = dossierBytes.length;
+    check(dossierSize <= 1_572_864, `dossier.json ${dossierSize} byte <= 1.5 MiB (batas kit)`);
+    const dossierJson = JSON.parse(new TextDecoder().decode(dossierBytes)) as unknown;
+    console.log(`  kunci dossier.json: ${Object.keys(dossierJson as Record<string, unknown>).join(", ")}`);
+    const text = findDossierText(dossierJson);
+    if (text === null) {
+      check(false, "teks dossier ditemukan di dossier.json");
+    } else {
+      const textBytes = Buffer.byteLength(text, "utf8");
+      console.log(`  teks dossier: ${textBytes} byte (cap baca juri 65.536)`);
+      const markers = [
+        "WATCHLIST COVERED",
+        "PROTOCOL ACCOUNTING",
+        "INTEGRITY",
+        "SIX MEASURED CARDS",
+        "VALUE MODEL",
+        "TOKEN ODDS",
+        "FARM PLAN",
+        "LIMITATIONS",
+      ];
+      let lastByte = 0;
+      for (const marker of markers) {
+        const idx = text.indexOf(marker);
+        const bytePos = idx < 0 ? -1 : Buffer.byteLength(text.slice(0, idx), "utf8");
+        console.log(`  bukti "${marker}": ${bytePos < 0 ? "TIDAK ADA" : "byte " + bytePos}`);
+        if (bytePos < 0) failures.push(`marker hilang: ${marker}`);
+        else lastByte = Math.max(lastByte, bytePos);
+      }
+      check(lastByte > 0 && lastByte < 65536, `bukti kunci terakhir di byte ${lastByte} (< 65.536)`);
+      const dataJsHead = text.indexOf("data.js");
+      console.log(`  data.js mulai dibaca di byte ${dataJsHead < 0 ? "?" : Buffer.byteLength(text.slice(0, dataJsHead), "utf8")} (kepala board pertama)`);
+    }
+  }
+
+  // 3. Dashboard — tanpa alamat jaringan, dalam batas ukuran.
+  const dashFiles = ["index.html", "app.css", "app.js", "data.js", "00-evidence.md"];
+  let dashBytes = 0;
+  for (const name of dashFiles) {
+    const content = readFileSync(join(args.output, "dashboard", name), "utf8");
+    dashBytes += Buffer.byteLength(content, "utf8");
+    check(!/(https?:\/\/|www\.|:\/\/)/i.test(content), `${name}: tanpa alamat jaringan`);
+  }
+  check(dashBytes <= 4_194_304, `dashboard total ${dashBytes} byte <= 4 MiB (${dashFiles.length} file <= 400)`);
+
+  // 4. Screenshot — jumlah + ukuran.
+  const shotDir = join(args.output, "screenshots");
+  const shots = existsSync(shotDir)
+    ? readdirSync(shotDir).filter((n) => /\.(png|jpe?g)$/i.test(n)).sort()
+    : [];
+  check(shots.length <= 4, `screenshot ${shots.length} <= 4`);
+  for (const n of shots) {
+    const size = statSync(join(shotDir, n)).size;
+    check(size <= 524288, `screenshot ${n} ${size} byte <= 512 KiB`);
+  }
+
+  console.log(`verifikasi Langkah 4: ${failures.length === 0 ? "PASS" : "FAIL"}`);
+  if (failures.length > 0) {
+    throw new Error(`verifikasi Langkah 4 FAILED: ${failures.join("; ")}`);
+  }
 }
 
 main();

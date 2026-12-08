@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Token Radar — round 5</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header class="top">
+  <div>
+    <h1>TOKEN RADAR <span class="r5">round 5</span></h1>
+    <p class="sub">Which pre-token protocol is worth farming next — ranked by implied value, with the farm plan and the evidence behind every number.</p>
+    <p class="prov" id="provLine"></p>
+  </div>
+  <div class="snap">
+    <div class="snap-k">SNAPSHOT</div>
+    <div class="snap-v" id="snapAsOf"></div>
+    <div class="snap-k">PROTOCOLS</div>
+    <div class="snap-v" id="snapTotal"></div>
+  </div>
+</header>
+
+<section class="kpis" id="kpiRow" aria-label="Measured cards"></section>
+
+<section class="cover40" id="cover40" aria-label="Watchlist coverage"></section>
+
+<section class="account" id="accountBar" aria-label="Protocol accounting"></section>
+
+<section class="integrity" id="integrityStrip" aria-label="Integrity check"></section>
+
+<section class="scenario" id="scenarioBar" aria-label="Scenario controls">
+  <label>Deposit <select id="scDeposit"><option value="25000">$25,000</option><option value="50000" selected>$50,000</option><option value="100000">$100,000</option></select></label>
+  <label>Drop share <select id="scDrop"><option value="0.035">3.5%</option><option value="0.07" selected>7%</option><option value="0.14">14%</option></select></label>
+  <label>Dilution <select id="scDil"><option value="0.5">Hot season (0.50)</option><option value="0.775" selected>Expected (0.775)</option><option value="1">No new entrants (1.00)</option></select></label>
+  <label>Horizon <select id="scHorizon"><option value="12" selected>12 weeks</option><option value="26">26 weeks</option><option value="52">52 weeks</option></select></label>
+  <span class="presets">Preset:
+    <button type="button" data-preset="bear">Bear</button>
+    <button type="button" data-preset="base" class="on">Base</button>
+    <button type="button" data-preset="bull">Bull</button>
+  </span>
+  <span class="sc-note" id="scNote"></span>
+</section>
+
+<nav class="tabs" id="tabs" aria-label="Views">
+  <button type="button" data-tab="board" class="on">Board · 198 ranked</button>
+  <button type="button" data-tab="ledger">Ledger · all protocols</button>
+  <button type="button" data-tab="live">Live tokens · priced comps</button>
+  <button type="button" data-tab="model">Model &amp; validation</button>
+</nav>
+
+<main>
+  <section id="tab-board" class="tab on">
+    <div class="filters">
+      <label>Verdict <select id="fVerdict"><option value="">All 198</option><option>FARM</option><option>MARGINAL</option><option>SKIP</option></select></label>
+      <label>Cohort <select id="fCohort"><option value="">All cohorts</option><option>WATCHLIST</option><option>EARLY</option><option>OFF_LIST</option></select></label>
+      <label>Category <select id="fCategory"><option value="">All categories</option></select></label>
+      <label>Chain <select id="fChain"><option value="">All chains</option></select></label>
+      <label>Search <input id="fSearch" type="search" placeholder="slug or name"></label>
+      <label>Sort <select id="fSort"><option value="rank">Rank</option><option value="implied">Implied value</option><option value="p12">Launch odds 12w</option><option value="netHour">Net / hour (odds)</option><option value="tvl">TVL</option></select></label>
+      <button type="button" id="compareBtn" disabled>Compare (0)</button>
+    </div>
+    <div id="comparePanel" class="compare" hidden></div>
+    <div class="tablewrap"><table id="boardTable">
+      <thead><tr>
+        <th></th><th>#</th><th>Protocol</th><th>TVL</th><th>7d</th><th>Age</th>
+        <th>Odds 12w</th><th>If it launches</th><th>Implied value · P10–P90</th>
+        <th>Verdict · net/hour</th>
+      </tr></thead>
+      <tbody id="boardBody"></tbody>
+    </table></div>
+    <p class="count" id="boardCount"></p>
+  </section>
+
+  <section id="tab-ledger" class="tab">
+    <div class="filters">
+      <label>Cohort <select id="lCohort"><option value="">All 758</option><option>WATCHLIST</option><option>EARLY</option><option>OFF_LIST</option><option>SET_ASIDE</option><option>LIVE_TOKEN</option><option>LIVE_EXCLUDED</option></select></label>
+      <label>Search <input id="lSearch" type="search" placeholder="slug or name"></label>
+    </div>
+    <div class="tablewrap"><table>
+      <thead><tr><th>Protocol</th><th>Category</th><th>TVL</th><th>Cohort</th><th>Token</th><th>7d</th><th>Chains</th></tr></thead>
+      <tbody id="ledgerBody"></tbody>
+    </table></div>
+    <p class="count"><button type="button" id="ledgerMore">Show more</button> <span id="ledgerCount"></span></p>
+  </section>
+
+  <section id="tab-live" class="tab">
+    <p class="lede">Protocols whose token already trades (244 clean live-token rows). They are the priced comparables the value model is fit on — not ranking candidates.</p>
+    <div class="tablewrap"><table>
+      <thead><tr><th>Protocol</th><th>Category</th><th>TVL</th><th>Market cap</th><th>Multiple (mcap / TVL)</th><th>Listed</th></tr></thead>
+      <tbody id="liveBody"></tbody>
+    </table></div>
+    <p class="count" id="liveCount"></p>
+  </section>
+
+  <section id="tab-model" class="tab">
+    <div id="modelBody"></div>
+  </section>
+</main>
+
+<aside id="drawer" class="drawer" hidden aria-label="Protocol detail">
+  <button type="button" id="drawerClose" class="drawer-x">Close ✕</button>
+  <div id="drawerBody"></div>
+</aside>
+
+<footer>
+  <p id="footMethods"></p>
+  <p id="footLimits"></p>
+  <p id="footRecompute"></p>
+</footer>
+
+<script src="data.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
