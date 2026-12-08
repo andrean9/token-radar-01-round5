@@ -12,9 +12,11 @@
 // Default input: /input/snapshot.json (path sandbox).
 // Default output: $MAKEFUN_OUTPUT_DIR, bila tidak ada `out`.
 //
-// Determinisme: tidak ada jam acak / Date.now() / Math.random().
-// Output JSON ditulis dengan kunci berurutan tetap, jadi dua run
-// atas snapshot yang sama menghasilkan byte yang identik.
+// Determinisme: tidak ada jam acak / Math.random() di output.
+// Date.now() hanya dipakai untuk mencetak waktu ke console (bukan
+// ke JSON) — output JSON tetap byte-identik antar run. Output JSON
+// ditulis dengan kunci berurutan tetap, jadi dua run atas snapshot
+// yang sama menghasilkan byte yang identik.
 
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -24,6 +26,11 @@ import {
   reconcile,
   type Ledger,
 } from "./lib/cohort.ts";
+import {
+  buildModelInputs,
+  fitModel,
+  type ModelResult,
+} from "./lib/model.ts";
 
 interface Args {
   input: string;
@@ -73,6 +80,29 @@ function printReconciliation(ledger: Ledger): void {
   }
 }
 
+function printModelSummary(result: ModelResult): void {
+  const r = result.ridge;
+  const h = result.hazard;
+  const b = result.bootstrap;
+  console.log("token-radar-01 round 5 — Langkah 2: Two-Stage Model + Nested CV");
+  console.log(`priced comps : ${r.nComps} (fit ${r.nFit} pasca-outlier: ${r.outlierRemoved.join(", ") || "tidak ada"})`);
+  console.log(`ridge lambda : ${r.lambda} | slope lnTvl ${r.coefficients["lnTvl"].toFixed(4)} | intercept ${r.coefficients["intercept"].toFixed(4)}`);
+  console.log(`ridge R2     : ${r.rSquared.toFixed(3)} | RMSE ${r.rmse.toFixed(3)} | LOO(hat) ${r.looRmseHat.toFixed(3)} | LOO(luar) ${r.outerLooRmse.toFixed(3)} | WF ${r.wfRmse.toFixed(3)} | holdout ${r.holdoutRmse.toFixed(3)} (tanpa rain ${r.holdoutRmseExclRain.toFixed(3)})`);
+  console.log(`ridge placebo: R2 ${r.placeboRSquaredMean.toFixed(3)}±${r.placeboRSquaredSd.toFixed(3)} | LOO ${r.placeboLooRmseMean.toFixed(3)}±${r.placeboLooRmseSd.toFixed(3)}`);
+  console.log(`ridge ablation (LOO): full ${r.ablation["full"].toFixed(3)} | tanpa lnTvl ${r.ablation["no_lnTvl"].toFixed(3)} | tanpa kategori ${r.ablation["no_category"].toFixed(3)} | intercept saja ${r.ablation["intercept_only"].toFixed(3)} | baseline ${r.baselineLooRmse.toFixed(3)}`);
+  console.log(`ridge sens sub-$1M: n=${r.sensitivitySub1M.nFit} | slope ${r.sensitivitySub1M.slope.toFixed(4)} | intercept ${r.sensitivitySub1M.intercept.toFixed(4)} | LOO ${r.sensitivitySub1M.looRmseHat.toFixed(3)} | R2 ${r.sensitivitySub1M.rSquared.toFixed(3)}`);
+  console.log(`hazard beta  : lnTvl ${h.beta["lnTvl"].toFixed(4)} | chg7dW ${h.beta["chg7dW"].toFixed(4)} | lnChains ${h.beta["lnChains"].toFixed(4)} | alpha [${h.alpha.map((a) => a.toFixed(3)).join(", ")}]`);
+  console.log(`hazard betaSD : lnTvl ${b.betaSd["lnTvl"].toFixed(4)} | chg7dW ${b.betaSd["chg7dW"].toFixed(4)} | lnChains ${b.betaSd["lnChains"].toFixed(4)} | alphaSD [${b.alphaSd.map((a) => a.toFixed(3)).join(", ")}]`);
+  console.log(`hazard fit  : logLik ${h.logLik.toFixed(1)} | iter ${h.iterations} | |grad| ${h.gradNorm.toExponential(2)} | converged ${h.converged}`);
+  console.log(`hazard Brier: in-sample ${h.brierInSample.toFixed(4)} | LOO ${h.looBrier.toFixed(4)} | WF ${h.wfBrier.toFixed(4)} | holdout ${h.holdoutBrier.toFixed(4)} (n=${h.holdoutN}, pos=${h.holdoutPositives}) | baseline ${h.baselineBrier.toFixed(4)} | base-rate ${h.baseRateBrier.toFixed(4)}`);
+  console.log(`hazard AUC  : in-sample ${h.aucInSample.toFixed(3)} | LOO ${h.looAuc.toFixed(3)} | WF ${h.wfAuc.toFixed(3)} | holdout ${h.holdoutAuc.toFixed(3)} | baseline ${h.baselineAuc.toFixed(3)}`);
+  console.log(`hazard placebo: AUC ${h.placeboAucMean.toFixed(3)}±${h.placeboAucSd.toFixed(3)} | Brier ${h.placeboBrierMean.toFixed(4)}±${h.placeboBrierSd.toFixed(4)}`);
+  console.log(`hazard ablation (5-fold Brier): full ${h.ablationBrier["full"].toFixed(4)} | tanpa lnTvl ${h.ablationBrier["no_lnTvl"].toFixed(4)} | tanpa chg7dW ${h.ablationBrier["no_chg7dW"].toFixed(4)} | tanpa lnChains ${h.ablationBrier["no_lnChains"].toFixed(4)} | intercept saja ${h.ablationBrier["intercept_only"].toFixed(4)}`);
+  console.log(`hazard sens null-age: n=${h.sensitivityNullAge.nFit} | beta lnTvl ${h.sensitivityNullAge.beta["lnTvl"].toFixed(4)} | chg7dW ${h.sensitivityNullAge.beta["chg7dW"].toFixed(4)} | lnChains ${h.sensitivityNullAge.beta["lnChains"].toFixed(4)} | logLik ${h.sensitivityNullAge.logLik.toFixed(1)}`);
+  console.log(`bootstrap B=${b.b} : median lebar P10-P90 $${b.medianP10P90Width.toFixed(0)} | sd joint $${b.medianJointSd.toFixed(0)} | sd val $${b.medianValSd.toFixed(0)} | sd haz $${b.medianHazSd.toFixed(0)} | upper-bound ok ${(b.upperBoundSatisfiedFrac * 100).toFixed(0)}% | slope sd ${b.slopeSd.toFixed(4)}`);
+  console.log(`off-list vs watchlist: mean p12 ${result.offListVsWatchlist.meanP12OffList.toFixed(3)} vs ${result.offListVsWatchlist.meanP12Watchlist.toFixed(3)} | mean implied $${result.offListVsWatchlist.meanImpliedOffList.toFixed(0)} vs $${result.offListVsWatchlist.meanImpliedWatchlist.toFixed(0)}`);
+}
+
 function main(): void {
   const args = parseArgs(process.argv.slice(2));
 
@@ -85,7 +115,18 @@ function main(): void {
   writeFileSync(join(args.output, "ledger.json"), stableJson(ledger), "utf8");
   console.log(`wrote ${join(args.output, "ledger.json")}`);
 
-  // Langkah 2 — Two-Stage Model + Nested CV (menyusul).
+  // Langkah 2 — Two-Stage Model + Nested CV.
+  // (Waktu diukur di sini, BUKAN di model.json — wall-clock tidak
+  // deterministik dan akan merusak byte-identik.)
+  const tModel0 = Date.now();
+  const inputs = buildModelInputs(snapshot, ledger);
+  const result = fitModel(inputs, sha256);
+  const modelMs = Date.now() - tModel0;
+  printModelSummary(result);
+  console.log(`waktu Langkah 2 (fit + validasi + bootstrap): ${modelMs} ms`);
+  writeFileSync(join(args.output, "model.json"), stableJson(result), "utf8");
+  console.log(`wrote ${join(args.output, "model.json")}`);
+
   // Langkah 3 — Farming Simulator (menyusul).
   // Langkah 4 — Glass-Box UI + dossier (menyusul).
 }
