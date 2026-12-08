@@ -18,6 +18,7 @@
 // ditulis dengan kunci berurutan tetap, jadi dua run atas snapshot
 // yang sama menghasilkan byte yang identik.
 
+import { createHash } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -31,6 +32,10 @@ import {
   fitModel,
   type ModelResult,
 } from "./lib/model.ts";
+import {
+  simulateFarm,
+  type FarmResult,
+} from "./lib/farm.ts";
 
 interface Args {
   input: string;
@@ -103,6 +108,24 @@ function printModelSummary(result: ModelResult): void {
   console.log(`off-list vs watchlist: mean p12 ${result.offListVsWatchlist.meanP12OffList.toFixed(3)} vs ${result.offListVsWatchlist.meanP12Watchlist.toFixed(3)} | mean implied $${result.offListVsWatchlist.meanImpliedOffList.toFixed(0)} vs $${result.offListVsWatchlist.meanImpliedWatchlist.toFixed(0)}`);
 }
 
+function printFarmSummary(result: FarmResult): void {
+  const c = result.verdictCounts;
+  const d = result.params.dilution;
+  console.log("token-radar-01 round 5 — Langkah 3: Realism-Adjusted Farming Simulator");
+  console.log(`deposit    : $${result.params.depositUsd.toLocaleString("en-US")} | drop share base ${(result.params.dropShareBase * 100).toFixed(1)}% (skenario ${(result.params.dropShares.map((s) => (s * 100).toFixed(1)).join("/") )}%) | horizon ${result.params.horizonWeeks} minggu`);
+  console.log(`dilusi     : μ=${d.mu.toFixed(3)} σ²=${d.variance.toFixed(4)} | E[1/(1+Δ)] eksak ${d.exactFactor.toFixed(3)} | Taylor ${d.taylorFactor.toFixed(3)} | skenario Δ ${d.scenarios.map((s) => `${(s.delta * 100).toFixed(0)}% (p=${s.prob}, f=${s.factor.toFixed(2)})`).join(", ")}`);
+  console.log(`hurdle     : $${result.params.hurdleUsdPerHour}/jam | T-bill ${(result.params.tbillAnnual * 100).toFixed(0)}% (benchmark, bukan gate verdict) | base yield $0 (tidak ada di snapshot)`);
+  console.log(`FarmRisk   : bobot equal ${result.params.farmRiskWeights.join("/")} | ambang < ${result.params.farmRiskThreshold} | FARM ${c.FARM} | MARGINAL ${c.MARGINAL} | SKIP ${c.SKIP}`);
+  console.log(`agregat    : median net/jam odds $${result.aggregates.medianNetHourOddsUsd.toFixed(2)} | median net/jam launch $${result.aggregates.medianNetHourLaunchUsd.toFixed(2)} | FARM total return (vs T-bill) $${result.aggregates.farmTotalReturnSumUsd.toFixed(0)} | protokol yang mengalahkan T-bill (odds): ${result.aggregates.nBeatsTbillOdds}/198`);
+  for (const x of result.sanitation.checks) {
+    console.log(`  [${x.ok ? "OK " : "FAIL"}] ${x.label} (${x.detail})`);
+  }
+  console.log(`sanitasi: ${result.sanitation.ok ? "PASS" : "FAIL"}`);
+  if (!result.sanitation.ok) {
+    throw new Error("gerbang sanitasi Langkah 3 FAILED — build berhenti, jangan lanjut ke Langkah 4");
+  }
+}
+
 function main(): void {
   const args = parseArgs(process.argv.slice(2));
 
@@ -127,7 +150,17 @@ function main(): void {
   writeFileSync(join(args.output, "model.json"), stableJson(result), "utf8");
   console.log(`wrote ${join(args.output, "model.json")}`);
 
-  // Langkah 3 — Farming Simulator (menyusul).
+  // Langkah 3 — Farming Simulator.
+  const tFarm0 = Date.now();
+  // SHA-256 dari ISI FILE model.json persis (stableJson + newline),
+  // supaya provenance farm.json cocok dengan file yang ditulis.
+  const modelSha256 = createHash("sha256").update(stableJson(result), "utf8").digest("hex");
+  const farm = simulateFarm(snapshot, result, ledger, modelSha256);
+  printFarmSummary(farm);
+  console.log(`waktu Langkah 3: ${Date.now() - tFarm0} ms`);
+  writeFileSync(join(args.output, "farm.json"), stableJson(farm), "utf8");
+  console.log(`wrote ${join(args.output, "farm.json")}`);
+
   // Langkah 4 — Glass-Box UI + dossier (menyusul).
 }
 
